@@ -1,5 +1,7 @@
 // Damage&Alert Script v2.1 by MrHam5
-// 2019.07.29.
+// Updated by Jayfeather to enable new LCD blocks
+// Updated by Gufo10 to fix Defense Shield mod support
+// 05/09/2026
 
 // If you modify the lights, LCDs, or any part of your ship you need to reset the script.
 // To reset the script run it with "reset" (leaving out quotes)
@@ -164,12 +166,10 @@ void ChangeAlert(string argument, bool overRide = false)
             switch (alert.BlastDoors)
             {
                 case Doors.Open:
-                    foreach (var door in blastDoors)
-                        door.OpenDoor();
+                    foreach (var door in blastDoors) door.OpenDoor();
                     break;
                 case Doors.Close:
-                    foreach (var door in blastDoors)
-                        door.CloseDoor();
+                    foreach (var door in blastDoors) door.CloseDoor();
                     break;
             }
 
@@ -180,45 +180,36 @@ void ChangeAlert(string argument, bool overRide = false)
                 speaker.Play();
             }
         else
-            foreach (var speaker in soundBlocks)
-                speaker.Stop();
+            foreach (var speaker in soundBlocks) speaker.Stop();
 
         if (alert.DimLights)
-            foreach (var light in interiorLights)
-                light.SetValue("Intensity", dim);
+            foreach (var light in interiorLights) light.SetValue("Intensity", dim);
         else
-            foreach (var light in interiorLights)
-                light.SetValue("Intensity", bright);
+            foreach (var light in interiorLights) light.SetValue("Intensity", bright);
 
         if (autoToggle)
             switch (alert.ShipSystems)
             {
                 case Systems.AllOffline:
-                    foreach (var weapon in weapons)
-                        weapon.Enabled = false;
-                    foreach (var jammer in jammers)
-                        jammer.Enabled = false;
-                    if (sMod == ShieldMod.EnergyShield)
+                    foreach (var weapon in weapons) if (weapon != null) weapon.Enabled = false;
+                    foreach (var jammer in jammers) if (jammer != null) jammer.Enabled = false;
+                    if (sMod == ShieldMod.EnergyShield && shieldBlock != null)
                         shieldBlock.Enabled = false;
                     else if (sMod == ShieldMod.DefenseShield && shieldBlock != null)
                         shieldBlock.ApplyAction("DS-C_ToggleShield_Off");
                     break;
                 case Systems.ShieldsOnline:
-                    foreach (var weapon in weapons)
-                        weapon.Enabled = false;
-                    foreach (var jammer in jammers)
-                        jammer.Enabled = true;
-                    if (sMod == ShieldMod.EnergyShield)
+                    foreach (var weapon in weapons) if (weapon != null) weapon.Enabled = false;
+                    foreach (var jammer in jammers) if (jammer != null) jammer.Enabled = true;
+                    if (sMod == ShieldMod.EnergyShield && shieldBlock != null)
                         shieldBlock.Enabled = true;
                     else if (sMod == ShieldMod.DefenseShield && shieldBlock != null)
                         shieldBlock.ApplyAction("DS-C_ToggleShield_On");
                     break;
                 case Systems.AllOnline:
-                    foreach (var weapon in weapons)
-                        weapon.Enabled = true;
-                    foreach (var jammer in jammers)
-                        jammer.Enabled = true;
-                    if (sMod == ShieldMod.EnergyShield)
+                    foreach (var weapon in weapons) if (weapon != null) weapon.Enabled = true;
+                    foreach (var jammer in jammers) if (jammer != null) jammer.Enabled = true;
+                    if (sMod == ShieldMod.EnergyShield && shieldBlock != null)
                         shieldBlock.Enabled = true;
                     else if (sMod == ShieldMod.DefenseShield && shieldBlock != null)
                         shieldBlock.ApplyAction("DS-C_ToggleShield_On");
@@ -227,9 +218,10 @@ void ChangeAlert(string argument, bool overRide = false)
                     break;
             }
     }
-    catch (Exception)
+    catch (Exception ex)
     {
-        ResetScript();
+        Echo($"Alert Change Error: {ex.Message}");
+        // Removed recursive ResetScript() call to prevent complexity limit crashes
     }
 }
 
@@ -381,19 +373,34 @@ void CalculateShield(bool reset = false)
         sMod = ShieldMod.None;
         shieldBlock = null;
 
-        // 1. Find Defense Shields natively via the API (ignores block names)
         dShield = new DefenseShields(Me);
+
         if (dShield.GridHasShield(Me.CubeGrid))
         {
-            IMyTerminalBlock block = dShield.GetShieldBlock(Me.CubeGrid);
-            if (block != null)
+            IMyTerminalBlock activeShield = dShield.GetShieldBlock(Me.CubeGrid);
+            if (activeShield != null)
             {
                 sMod = ShieldMod.DefenseShield;
-                shieldBlock = block as IMyFunctionalBlock;
+                shieldBlock = activeShield as IMyFunctionalBlock;
             }
         }
-        
-        // 2. Fallback to Cython's Energy Shields
+        else
+        {
+            List<IMyTerminalBlock> potentialBlocks = new List<IMyTerminalBlock>();
+            GridTerminalSystem.SearchBlocksOfName("Shield", potentialBlocks);
+            
+            foreach (var b in potentialBlocks)
+            {
+                if (b.CubeGrid == Me.CubeGrid && b.BlockDefinition.SubtypeId.Contains("DSControl"))
+                {
+                    sMod = ShieldMod.DefenseShield;
+                    shieldBlock = b as IMyFunctionalBlock;
+                    break;
+                }
+            }
+        }
+
+        // 2. Cython Energy Shields fallback search
         if (sMod == ShieldMod.None)
         {
             List<IMyTerminalBlock> shieldGenerators = new List<IMyTerminalBlock>();
@@ -406,14 +413,17 @@ void CalculateShield(bool reset = false)
             }
         }
 
-        // 3. Find Jammers
+        // 3. Jammers
         if (sMod != ShieldMod.None)
         {
             List<IMyTerminalBlock> tempList = new List<IMyTerminalBlock>();
-            GridTerminalSystem.SearchBlocksOfName("Transport Jammer", tempList, block => block.CubeGrid == Me.CubeGrid);
+            GridTerminalSystem.SearchBlocksOfName("Transport Jammer", tempList);
             jammers.Clear();
             foreach (var block in tempList)
-                jammers.Add(block as IMyFunctionalBlock);
+            {
+                if (block.CubeGrid == Me.CubeGrid)
+                    jammers.Add(block as IMyFunctionalBlock);
+            }
         }
     }
 
@@ -422,12 +432,12 @@ void CalculateShield(bool reset = false)
         switch (sMod)
         {
             case ShieldMod.EnergyShield:
-                if (shieldBlock.Enabled == false)
+                if (shieldBlock != null && shieldBlock.Enabled == false)
                 {
                     shieldEnabled = false;
                     shieldPercent = 0;
                 }
-                else
+                else if (shieldBlock != null)
                 {
                     shieldEnabled = true;
                     string[] tempStringArray = shieldBlock.CustomName.Substring(0, shieldBlock.CustomName.Length - 1).Split('(');
@@ -436,22 +446,43 @@ void CalculateShield(bool reset = false)
                 }
                 break;
             case ShieldMod.DefenseShield:
-                shieldPercent = dShield.GetCharge() / dShield.GetMaxCharge();
-                if (dShield.IsShieldUp())
-                    shieldEnabled = true;
-                else
+                if (dShield == null || !dShield.IsShieldBlock())
                 {
+                    dShield = new DefenseShields(Me);
+                    
+                    if (dShield.GridHasShield(Me.CubeGrid))
+                    {
+                        IMyTerminalBlock activeShield = dShield.GetShieldBlock(Me.CubeGrid);
+                        if (activeShield != null)
+                            shieldBlock = activeShield as IMyFunctionalBlock;
+                    }
+
                     shieldEnabled = false;
                     shieldPercent = 0;
+                }
+                else
+                {
+                    float maxCharge = dShield.GetMaxCharge();
+                    shieldPercent = maxCharge > 0 ? dShield.GetCharge() / maxCharge : 0;
+                    
+                    if (dShield.IsShieldUp())
+                    {
+                        shieldEnabled = true;
+                    }
+                    else
+                    {
+                        shieldEnabled = false;
+                        shieldPercent = 0; 
+                    }
                 }
                 break;
             case ShieldMod.None:
                 break;
         }
     }
-    catch (Exception)
+    catch (Exception ex)
     {
-        CalculateShield(true);
+        Echo($"Shield Calc Error: {ex.Message}");
     }
 }
 
@@ -751,6 +782,7 @@ static class SurfaceHandler
         }
     }
 
+    // Ok ngl i wanted to add new graphics options but this is some dark magic that i am in no way smart enough to understand.
     public static void DrawToScreen(IMyTextSurface surface, ScreenType screenType)
     {
         surface.ContentType = ContentType.SCRIPT;
